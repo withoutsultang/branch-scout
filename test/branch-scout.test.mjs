@@ -412,3 +412,27 @@ test('installs one portable skill for Codex, Gemini CLI and Claude Code', () => 
   assert.match(rejected.stderr, /existing Branch Scout installation differs/);
   assert.equal(readFileSync(changed, 'utf8'), 'Local edits\n');
 });
+
+test('summary counts filtered branch/line records without changing the repository', () => {
+  const repo = createDemo(fixtures);
+  const before = snapshot(repo);
+  const summary = (...args) => runCli(repo, '--query', query, '--summary', ...args);
+  const all = summary();
+  assert.equal(all.status, 0);
+  assert.match(all.stdout, /code 1 \| documentation 2 \| other 0/);
+  assert.doesNotMatch(all.stdout, /src\/alerts\.mjs|README\.md/);
+  const filtered = summary('--kind', 'code', '--ref', feature);
+  assert.equal(filtered.status, 0);
+  assert.match(filtered.stdout, /code 1 \| documentation 0 \| other 0/);
+  const empty = runCli(repo, '--query', 'absent-synthetic-literal', '--summary');
+  assert.equal(empty.status, 0);
+  assert.match(empty.stdout, /code 0 \| documentation 0 \| other 0/);
+  const failure = summary('--ref', 'missing-synthetic-branch');
+  assert.equal(failure.status, 1);
+  assert.match(failure.stdout, /Search error/);
+  assert.match(failure.stdout, /Issue /);
+  const conflict = summary('--json');
+  assert.equal(conflict.status, 2);
+  assert.match(conflict.stderr, /either --summary or --json/);
+  assert.deepEqual(snapshot(repo), before);
+});
