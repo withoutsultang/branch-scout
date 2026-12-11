@@ -3,12 +3,13 @@ import { spawnSync } from 'node:child_process';
 import { posix, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
-const usage = `Usage: node <path-to-branch-scout.mjs> --repo <path> --query <literal> [--base <branch>] [--ref <branch>]... [--path <file-or-directory>]... [--ignore-case] [--kind <kind>]... [--json]
+const usage = `Usage: node <path-to-branch-scout.mjs> --repo <path> --query <literal> [--base <branch>] [--ref <branch>]... [--path <file-or-directory>]... [--ignore-case] [--kind <kind>]... [--json | --summary]
 
 Search committed text at local and stored remote-tracking branch tips.
 Repeat --ref to select exact branch names or full refs.
 Repeat --path to select literal files or directories relative to the repository root.
 Repeat --kind to report code, documentation, or other matches.
+Use --summary to count matching branch/line records by kind without listing locations.
 Use --option=value for values that start with a dash.
 Exit codes: 0 complete (including zero matches), 1 incomplete or failed, 2 invalid arguments.`;
 
@@ -272,31 +273,8 @@ function scan({ repo, query, base, paths, ref: requestedRefs, 'ignore-case': ign
   return report;
 }
 
-function formatText(report) {
+function appendLocations(lines, matches, code) {
   const quoted = JSON.stringify;
-  const { scope, checkout, baseline, matches, issues } = report;
-  const code = matches.filter(({ kind }) => kind === 'code');
-  const baselineHits = matches.filter(({ ref }) => ref === baseline.ref);
-  const lines = [];
-  if (!scope.kinds && baselineHits.length && baselineHits.every(({ kind }) => kind === 'documentation') && code.length) {
-    const branchCount = new Set(code.map(({ ref }) => ref)).size;
-    const prefix = report.status === 'complete' ? 'Comparison' : 'Comparison among searched tips';
-    const filters = [scope.refs && 'branches', scope.paths && 'paths'].filter(Boolean);
-    const scopeLabel = filters.length ? ` within selected ${filters.join(' and ')}` : '';
-    lines.push(`${prefix}${scopeLabel} | ${quoted(baseline.ref)} has documentation matches only. Code matches on ${branchCount} other ${branchCount === 1 ? 'branch' : 'branches'}.`);
-  }
-  lines.push(
-    `Search ${report.status} | local and stored remote-tracking branch tips | ${report.branches.length} branches | ${scope.searchedCommits}/${scope.uniqueCommits} commits searched`,
-    `Checkout  ${checkout?.state ?? 'unknown'}${checkout?.ref ? ` ${quoted(checkout.ref)}` : ''}${checkout?.commit ? ` @ ${checkout.commit}` : ''}`,
-    baseline.state === 'resolved'
-      ? `Baseline  ${quoted(baseline.ref)} @ ${baseline.commit} (${baseline.via})`
-      : `Baseline  unresolved (${baseline.reason})`,
-  );
-  if (scope.paths) lines.push(`Paths     ${scope.paths.map((path) => quoted(path)).join(', ')}`);
-  if (scope.refs) lines.push(`Refs      ${scope.refs.length ? scope.refs.map((ref) => quoted(ref)).join(', ') : '(none resolved)'}`);
-  if (scope.ignoreCase) lines.push('Match     Case-insensitive');
-  if (scope.kinds) lines.push(`Kinds     ${scope.kinds.join(', ')}`);
-
   const location = ({ file, line }) => `${quoted(file)}:${line}`;
   const evidence = ({ ref, commit }) => `${quoted(ref)} @ ${commit}`;
   const writeLocations = (title, hits) => {
@@ -324,6 +302,40 @@ function formatText(report) {
     }
   }
   writeLocations('Other matches', other);
+}
+
+function formatText(report, summary) {
+  const quoted = JSON.stringify;
+  const { scope, checkout, baseline, matches, issues } = report;
+  const code = matches.filter(({ kind }) => kind === 'code');
+  const baselineHits = matches.filter(({ ref }) => ref === baseline.ref);
+  const lines = [];
+  if (!scope.kinds && baselineHits.length && baselineHits.every(({ kind }) => kind === 'documentation') && code.length) {
+    const branchCount = new Set(code.map(({ ref }) => ref)).size;
+    const prefix = report.status === 'complete' ? 'Comparison' : 'Comparison among searched tips';
+    const filters = [scope.refs && 'branches', scope.paths && 'paths'].filter(Boolean);
+    const scopeLabel = filters.length ? ` within selected ${filters.join(' and ')}` : '';
+    lines.push(`${prefix}${scopeLabel} | ${quoted(baseline.ref)} has documentation matches only. Code matches on ${branchCount} other ${branchCount === 1 ? 'branch' : 'branches'}.`);
+  }
+  lines.push(
+    `Search ${report.status} | local and stored remote-tracking branch tips | ${report.branches.length} branches | ${scope.searchedCommits}/${scope.uniqueCommits} commits searched`,
+    `Checkout  ${checkout?.state ?? 'unknown'}${checkout?.ref ? ` ${quoted(checkout.ref)}` : ''}${checkout?.commit ? ` @ ${checkout.commit}` : ''}`,
+    baseline.state === 'resolved'
+      ? `Baseline  ${quoted(baseline.ref)} @ ${baseline.commit} (${baseline.via})`
+      : `Baseline  unresolved (${baseline.reason})`,
+  );
+  if (scope.paths) lines.push(`Paths     ${scope.paths.map((path) => quoted(path)).join(', ')}`);
+  if (scope.refs) lines.push(`Refs      ${scope.refs.length ? scope.refs.map((ref) => quoted(ref)).join(', ') : '(none resolved)'}`);
+  if (scope.ignoreCase) lines.push('Match     Case-insensitive');
+  if (scope.kinds) lines.push(`Kinds     ${scope.kinds.join(', ')}`);
+
+  if (summary) {
+    const counts = { code: 0, documentation: 0, other: 0 };
+    for (const { kind } of matches) counts[kind]++;
+    lines.push(`Matched branch/line records | code ${counts.code} | documentation ${counts.documentation} | other ${counts.other}`);
+  } else {
+    appendLocations(lines, matches, code);
+  }
   if (!matches.length) lines.push(report.status === 'complete' ? 'No matches.' : 'No matches available from the completed searches.');
   for (const { message, commit, refs } of issues) {
     lines.push(`Issue  ${message}${commit ? ` @ ${commit} ${refs.map((ref) => quoted(ref)).join(', ')}` : ''}`);
@@ -339,7 +351,7 @@ function main() {
       repo: { type: 'string' }, query: { type: 'string' }, base: { type: 'string' },
       path: { type: 'string', multiple: true, default: [] }, ref: { type: 'string', multiple: true, default: [] },
       'ignore-case': { type: 'boolean' }, kind: { type: 'string', multiple: true, default: [] },
-      json: { type: 'boolean' },
+      json: { type: 'boolean' }, summary: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' },
     } }));
     if (!values.help && (!values.repo?.trim() || !values.query?.trim() || /[\0\r\n]/.test(values.query) || values.base === '')) {
@@ -355,6 +367,7 @@ function main() {
     return;
   }
   try {
+    if (values.summary && values.json) throw new Error('Choose either --summary or --json.');
     paths = [...new Set(values.path.map(normalizePath))];
     if (values.kind.some((kind) => !matchKinds.has(kind))) {
       throw new Error('Use --kind with code, documentation, or other.');
@@ -365,7 +378,7 @@ function main() {
     return;
   }
   const report = scan({ ...values, paths, kinds: [...new Set(values.kind)] });
-  process.stdout.write(values.json ? `${JSON.stringify(report, null, 2)}\n` : formatText(report));
+  process.stdout.write(values.json ? `${JSON.stringify(report, null, 2)}\n` : formatText(report, values.summary));
   process.exitCode = report.status === 'complete' ? 0 : 1;
 }
 
